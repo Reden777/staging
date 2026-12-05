@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { parseArgs } = require('util');
 const readline = require('readline/promises');
 const { stdin: input, stdout: output } = require('process');
 
@@ -25,7 +26,6 @@ function log(message) {
     console.log(`[${timestamp}] ${message}`);
 }
 
-// Clean quotes when files are dragged into the terminal
 function resolveFilePath(rawPath) {
     if (!rawPath) return null;
     const clean = rawPath.trim().replace(/^['"]|['"]$/g, '');
@@ -36,29 +36,58 @@ function resolveFilePath(rawPath) {
     return null;
 }
 
-// --- Interactive Prompts ---
+function printHelp() {
+    console.log(`
+🌟 Quantum Entanglement Web Healer (CLI) 🌟
+
+Usage:
+  node quantum-cli.js [options]
+
+Options:
+  -p, --photo <path>        Path to avatar photo (image file)
+  -i, --info <path>         Path to avatar info file (.json or .txt)
+      --info-json <json>    Avatar info as an inline JSON string
+  -e, --effects <paths...>  Effect file path(s) (repeatable or comma-separated)
+  -d, --duration <minutes>  Duration in minutes (default: 15)
+      --infinite            Run continuously until stopped with Ctrl+C
+  -v, --verbose             Detailed per-cycle hash logging
+      --interactive         Force interactive prompt mode
+  -h, --help                Display this help screen
+
+Examples:
+  # 1. Run fully automated via flags:
+  node quantum-cli.js -p ./face.jpg -i ./info.json -e ./freq.mp3 -e ./sigil.png -d 30 -v
+
+  # 2. Run with inline JSON and infinite duration:
+  node quantum-cli.js -p ./face.jpg --info-json '{"name":"John Doe"}' -e ./freq.mp3 --infinite
+
+  # 3. Comma-separated effect files:
+  node quantum-cli.js -p ./face.jpg -i ./info.json -e "sound.mp3, mandala.png"
+
+  # 4. Interactive wizard (no flags):
+  node quantum-cli.js
+`);
+}
+
+// --- Interactive Prompts (fallback for missing options) ---
 
 async function promptAvatarPhoto(rl) {
-    console.log('\n[1/4] 📸 Avatar Photo');
+    console.log('\n📸 Avatar Photo');
     while (true) {
         const inputPath = await rl.question('Enter path to avatar image: ');
         const resolved = resolveFilePath(inputPath);
         if (resolved) {
             const data = fs.readFileSync(resolved);
             console.log(`  ✓ Loaded: ${path.basename(resolved)} (${formatBytes(data.length)})`);
-            return {
-                name: path.basename(resolved),
-                data: data,
-                size: data.length
-            };
+            return { name: path.basename(resolved), data, size: data.length };
         }
-        console.log('  ❌ File not found. Please enter a valid file path.');
+        console.log('  ❌ File not found. Please try again.');
     }
 }
 
 async function promptAvatarInfo(rl) {
-    console.log('\n[2/4] 📝 Avatar Information');
-    console.log('  1) JSON Builder (Interactive fields)');
+    console.log('\n📝 Avatar Information');
+    console.log('  1) JSON Builder (interactive fields)');
     console.log('  2) Load file (.txt or .json)');
 
     let choice = '';
@@ -73,17 +102,12 @@ async function promptAvatarInfo(rl) {
             if (resolved) {
                 const text = fs.readFileSync(resolved, 'utf8');
                 console.log(`  ✓ Loaded: ${path.basename(resolved)} (${formatBytes(Buffer.byteLength(text))} bytes)`);
-                return {
-                    name: path.basename(resolved),
-                    data: text,
-                    size: Buffer.byteLength(text)
-                };
+                return { name: path.basename(resolved), data: text, size: Buffer.byteLength(text) };
             }
             console.log('  ❌ File not found. Please try again.');
         }
     }
 
-    // Builder mode
     console.log('\n--- Avatar JSON Builder ---');
     const usePresets = (await rl.question('Add common fields (name, DOB, address, email, phone)? (Y/n): ')).trim().toLowerCase();
     const infoObj = {};
@@ -105,18 +129,12 @@ async function promptAvatarInfo(rl) {
     }
 
     const jsonString = JSON.stringify(infoObj, null, 2);
-    console.log(`  ✓ Generated Avatar Info:\n${jsonString}`);
-    return {
-        name: 'builder.json',
-        data: jsonString,
-        size: Buffer.byteLength(jsonString)
-    };
+    return { name: 'builder.json', data: jsonString, size: Buffer.byteLength(jsonString) };
 }
 
 async function promptEffectFiles(rl) {
-    console.log('\n[3/4] ⚡ Effect Files');
+    console.log('\n⚡ Effect Files');
     console.log('Provide effect file paths (enter one per line, or comma-separated). Leave empty to finish:');
-    
     const effects = [];
 
     while (true) {
@@ -129,74 +147,146 @@ async function promptEffectFiles(rl) {
             continue;
         }
 
-        // Support comma-separated files in a single line
         const parts = trimmed.split(',').map(s => s.trim()).filter(Boolean);
         for (const part of parts) {
             const resolved = resolveFilePath(part);
             if (resolved) {
                 const data = fs.readFileSync(resolved);
-                effects.push({
-                    name: path.basename(resolved),
-                    data: data,
-                    size: data.length
-                });
+                effects.push({ name: path.basename(resolved), data, size: data.length });
                 console.log(`    ✓ Added: ${path.basename(resolved)} (${formatBytes(data.length)})`);
             } else {
                 console.log(`    ❌ File not found: ${part}`);
             }
         }
     }
-
     return effects;
 }
 
-async function promptSessionConfig(rl) {
-    console.log('\n[4/4] ⏰ Session Configuration');
-
-    const infAnswer = (await rl.question('Run with infinite duration? (y/N): ')).trim().toLowerCase();
-    const infinite = infAnswer === 'y';
-
-    let duration = 15;
-    if (!infinite) {
-        const durAnswer = (await rl.question('Duration in minutes [15]: ')).trim();
-        if (durAnswer) {
-            const parsed = parseInt(durAnswer, 10);
-            if (!isNaN(parsed) && parsed > 0) duration = parsed;
-        }
-    }
-
-    const verbAnswer = (await rl.question('Verbose mode? (y/N): ')).trim().toLowerCase();
-    const verbose = verbAnswer === 'y';
-
-    return { infinite, duration, verbose };
-}
-
-// --- Main Engine ---
+// --- Main CLI Engine ---
 
 async function main() {
+    const cliOptions = {
+        photo: { type: 'string', short: 'p' },
+        info: { type: 'string', short: 'i' },
+        'info-json': { type: 'string' },
+        effects: { type: 'string', short: 'e', multiple: true },
+        duration: { type: 'string', short: 'd' },
+        infinite: { type: 'boolean' },
+        verbose: { type: 'boolean', short: 'v' },
+        interactive: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' }
+    };
+
+    let args;
+    try {
+        args = parseArgs({ options: cliOptions, allowPositionals: true, strict: false });
+    } catch (e) {
+        console.error(`Argument error: ${e.message}`);
+        console.log('Use -h or --help for usage information.');
+        process.exit(1);
+    }
+
+    const values = args.values;
+
+    if (values.help) {
+        printHelp();
+        process.exit(0);
+    }
+
     console.log('====================================================');
     console.log('   🌟 Quantum Entanglement Web Healer CLI 🌟');
     console.log('====================================================');
 
-    const rl = readline.createInterface({ input, output });
+    let avatarPhoto = null;
+    let avatarInfo = null;
+    let effects = [];
 
-    let avatarPhoto, avatarInfo, effects, config;
-    try {
-        avatarPhoto = await promptAvatarPhoto(rl);
-        avatarInfo = await promptAvatarInfo(rl);
-        effects = await promptEffectFiles(rl);
-        config = await promptSessionConfig(rl);
-    } finally {
-        rl.close();
+    // 1. Process Avatar Photo flag
+    if (values.photo) {
+        const resolved = resolveFilePath(values.photo);
+        if (!resolved) {
+            console.error(`❌ Avatar photo not found: ${values.photo}`);
+            process.exit(1);
+        }
+        const data = fs.readFileSync(resolved);
+        avatarPhoto = { name: path.basename(resolved), data, size: data.length };
+        console.log(`✓ Loaded Photo: ${avatarPhoto.name} (${formatBytes(avatarPhoto.size)})`);
     }
 
-    // Prepare execution state
+    // 2. Process Avatar Info flag
+    if (values['info-json']) {
+        try {
+            JSON.parse(values['info-json']); // Validate JSON
+            avatarInfo = {
+                name: 'inline-data.json',
+                data: values['info-json'],
+                size: Buffer.byteLength(values['info-json'])
+            };
+            console.log(`✓ Loaded Info: Inline JSON (${formatBytes(avatarInfo.size)} bytes)`);
+        } catch {
+            console.error('❌ Invalid JSON supplied to --info-json');
+            process.exit(1);
+        }
+    } else if (values.info) {
+        const resolved = resolveFilePath(values.info);
+        if (!resolved) {
+            console.error(`❌ Avatar info file not found: ${values.info}`);
+            process.exit(1);
+        }
+        const text = fs.readFileSync(resolved, 'utf8');
+        avatarInfo = { name: path.basename(resolved), data: text, size: Buffer.byteLength(text) };
+        console.log(`✓ Loaded Info: ${avatarInfo.name} (${formatBytes(avatarInfo.size)} bytes)`);
+    }
+
+    // 3. Process Effect Files flags
+    if (values.effects && values.effects.length > 0) {
+        // Flatten multiple flags or comma-separated lists
+        const rawPaths = values.effects.flatMap(e => e.split(',')).map(s => s.trim()).filter(Boolean);
+        for (const raw of rawPaths) {
+            const resolved = resolveFilePath(raw);
+            if (!resolved) {
+                console.error(`❌ Effect file not found: ${raw}`);
+                process.exit(1);
+            }
+            const data = fs.readFileSync(resolved);
+            effects.push({ name: path.basename(resolved), data, size: data.length });
+        }
+        console.log(`✓ Loaded ${effects.length} Effect File(s)`);
+    }
+
+    // 4. Fallback to interactive prompts for any missing required data
+    const isInteractiveRequested = values.interactive || (!avatarPhoto || !avatarInfo || effects.length === 0);
+
+    if (isInteractiveRequested) {
+        const rl = readline.createInterface({ input, output });
+        try {
+            if (!avatarPhoto) avatarPhoto = await promptAvatarPhoto(rl);
+            if (!avatarInfo) avatarInfo = await promptAvatarInfo(rl);
+            if (effects.length === 0) effects = await promptEffectFiles(rl);
+        } finally {
+            rl.close();
+        }
+    }
+
+    // 5. Session Configuration
+    const infinite = Boolean(values.infinite);
+    let duration = 15;
+    if (values.duration) {
+        const parsed = parseInt(values.duration, 10);
+        if (isNaN(parsed) || parsed <= 0) {
+            console.error('❌ Duration must be a positive integer (minutes).');
+            process.exit(1);
+        }
+        duration = parsed;
+    }
+    const verbose = Boolean(values.verbose);
+
+    // --- Execution ---
     let sessionActive = true;
     const startTime = Date.now();
-    const endTime = config.infinite ? null : startTime + (config.duration * 60 * 1000);
+    const endTime = infinite ? null : startTime + (duration * 60 * 1000);
     let currentEffectIndex = 0;
 
-    // Log initialization header
     console.log('\n----------------------------------------------------');
     log('--- Quantum Entanglement Web Healer Initializing ---');
     log('Loading Avatar Data Package...');
@@ -208,10 +298,10 @@ async function main() {
         log(`[+] Effect: '${effect.name}' loaded (${formatBytes(effect.size)} bytes). UID: ${effect.name}`);
     });
 
-    const durationText = config.infinite ? 'infinite duration' : `${config.duration} minutes`;
+    const durationText = infinite ? 'infinite duration' : `${duration} minutes`;
     log(`\n--- Starting Remote Healing Session for ${durationText} ---`);
     log("The 'linking' process involves continuous querying of Avatar and Effect data in memory,");
-    log("inducing minute electrical currents in processor and memory chips, as per the theoretical framework.");
+    log("inducing minute electrical currents in processor and memory chips.");
     console.log("Press Ctrl + C at any time to stop the session.\n");
 
     function stopSession() {
@@ -251,7 +341,7 @@ async function main() {
         const photoHash = sha256(avatarPhoto.data);
         const infoHash = sha256(avatarInfo.data);
 
-        if (config.verbose) {
+        if (verbose) {
             log(`[Verbose] Generated hash for Effect '${currentEffect.name}': ${effectHash.substring(0, 10)}...`);
             log(`[Verbose] Generated hash for Avatar Photo: ${photoHash.substring(0, 10)}...`);
             log(`[Verbose] Generated hash for Avatar Info Data: ${infoHash.substring(0, 10)}...`);
